@@ -155,8 +155,9 @@ module "staticsite" {
 # VM to test private endpoint connectivity
 
 # module "regions" {
-#   source  = "Azure/regions/azurerm"
-#   version = ">= 0.4.0"
+#   source  = "Azure/avm-utl-regions/azurerm"
+#   version = "0.15.0"
+#   is_recommended = true
 # }
 
 # resource "random_integer" "zone_index" {
