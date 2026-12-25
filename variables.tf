@@ -10,10 +10,19 @@ variable "name" {
   nullable    = false
 }
 
-variable "resource_group_name" {
+variable "parent_id" {
   type        = string
-  description = "The resource group where the resources will be deployed."
+  description = <<DESCRIPTION
+The fully-qualified ARM resource ID of the existing resource group into which the static web app will be deployed, for example `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg`. Changing this forces a new resource to be created.
+
+This module does not create the resource group.
+DESCRIPTION
   nullable    = false
+
+  validation {
+    condition     = can(provider::azapi::parse_resource_id("Microsoft.Resources/resourceGroups", var.parent_id))
+    error_message = "`parent_id` must be a valid Azure resource group resource ID."
+  }
 }
 
 variable "all_child_resources_inherit_lock" {
@@ -26,6 +35,13 @@ variable "all_child_resources_inherit_tags" {
   type        = bool
   default     = true
   description = "Whether all child resources should inherit the tags of the parent resource."
+}
+
+variable "api_key_output_enabled" {
+  type        = bool
+  default     = true
+  description = "Whether to read the API key (deployment token) for the `api_key` output, which stores it in the Terraform state. Set to `false` when nothing uses the output. Defaults to `true`."
+  nullable    = false
 }
 
 variable "app_settings" {
@@ -164,13 +180,51 @@ DESCRIPTION
   nullable    = false
 }
 
+variable "ignore_body_changes" {
+  type = object({
+    authorization_locks                               = optional(list(string), [])
+    authorization_role_assignments                    = optional(list(string), [])
+    network_dns_zones_cname                           = optional(list(string), [])
+    network_dns_zones_txt                             = optional(list(string), [])
+    network_private_endpoints                         = optional(list(string), [])
+    network_private_endpoints_private_dns_zone_groups = optional(list(string), [])
+    web_static_sites                                  = optional(list(string), [])
+    web_static_sites_custom_domains                   = optional(list(string), [])
+  })
+  default     = {}
+  description = <<DESCRIPTION
+Paths in each resource's `body` whose changes the AzAPI provider ignores. Prefer Terraform's `lifecycle.ignore_changes` when the paths are static; use this variable when the paths must be derived from variables or other non-static values.
+
+Paths use dot notation, for example `properties.sku.name`. Individual list items cannot be targeted — ignore the whole list property instead. Configuration changes at an ignored path are **not** sent to Azure until that path is removed from the list.
+
+Supplying a non-empty value requires Terraform 1.11 or later, because `ignore_body_changes` is a write-only argument. Changes take effect only after an apply, because the value is held in provider-private state.
+
+- `authorization_locks` - Ignored body paths for the management locks on the static web app and the private endpoints.
+- `authorization_role_assignments` - Ignored body paths for the role assignments.
+- `network_dns_zones_cname` - Ignored body paths for the CNAME records of the custom domains.
+- `network_dns_zones_txt` - Ignored body paths for the TXT records of the custom domains.
+- `network_private_endpoints` - Ignored body paths for the private endpoints.
+- `network_private_endpoints_private_dns_zone_groups` - Ignored body paths for the private DNS zone groups.
+- `web_static_sites` - Ignored body paths for the static web app.
+- `web_static_sites_custom_domains` - Ignored body paths for the custom domains.
+DESCRIPTION
+  nullable    = false
+}
+
 variable "lock" {
   type = object({
-    kind = string
-    name = optional(string, null)
+    kind  = string
+    name  = optional(string, null)
+    notes = optional(string, null)
   })
   default     = null
-  description = "The lock level to apply. Default is `None`. Possible values are `CanNotDelete` and `ReadOnly`."
+  description = <<DESCRIPTION
+The lock to apply to the static web app.
+
+- `kind` - (Required) The type of lock. Possible values are `CanNotDelete` and `ReadOnly`.
+- `name` - (Optional) The name of the lock. Defaults to `lock-<name of the static web app>`.
+- `notes` - (Optional) Notes about the lock. Defaults to a text that says what the lock prevents.
+DESCRIPTION
 
   validation {
     condition     = var.lock != null ? contains(["CanNotDelete", "ReadOnly"], var.lock.kind) : true
@@ -330,8 +384,58 @@ variable "repository_url" {
   description = "The repository URL of the static site."
 }
 
+variable "resource_types" {
+  type = object({
+    authorization_locks                               = optional(string, "Microsoft.Authorization/locks@2020-05-01")
+    authorization_role_assignments                    = optional(string, "Microsoft.Authorization/roleAssignments@2022-04-01")
+    network_dns_zones_cname                           = optional(string, "Microsoft.Network/dnsZones/CNAME@2018-05-01")
+    network_dns_zones_txt                             = optional(string, "Microsoft.Network/dnsZones/TXT@2018-05-01")
+    network_private_endpoints                         = optional(string, "Microsoft.Network/privateEndpoints@2025-05-01")
+    network_private_endpoints_private_dns_zone_groups = optional(string, "Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01")
+    web_static_sites                                  = optional(string, "Microsoft.Web/staticSites@2025-03-01")
+    web_static_sites_basic_auth                       = optional(string, "Microsoft.Web/staticSites/basicAuth@2025-03-01")
+    web_static_sites_config                           = optional(string, "Microsoft.Web/staticSites/config@2025-03-01")
+    web_static_sites_custom_domains                   = optional(string, "Microsoft.Web/staticSites/customDomains@2025-03-01")
+  })
+  default     = {}
+  description = <<DESCRIPTION
+AzAPI resource types and API versions used by the module, in `<provider>/<resource>@<api-version>` form. Each key defaults to a tested value; supply only the keys you want to override, for example to target a sovereign cloud that serves older API versions.
+
+- `authorization_locks` - The management locks on the static web app and the private endpoints.
+- `authorization_role_assignments` - The role assignments.
+- `network_dns_zones_cname` - The CNAME records of the custom domains.
+- `network_dns_zones_txt` - The TXT records of the custom domains.
+- `network_private_endpoints` - The private endpoints.
+- `network_private_endpoints_private_dns_zone_groups` - The private DNS zone groups.
+- `web_static_sites` - The static web app.
+- `web_static_sites_basic_auth` - The basic authentication settings.
+- `web_static_sites_config` - The app settings.
+- `web_static_sites_custom_domains` - The custom domains.
+DESCRIPTION
+  nullable    = false
+}
+
+variable "retry" {
+  type = object({
+    error_message_regex  = optional(list(string))
+    interval_seconds     = optional(number)
+    max_interval_seconds = optional(number)
+  })
+  default     = null
+  description = <<DESCRIPTION
+Retry configuration applied to every `azapi` resource managed by the module. Defaults to `null` (no custom retry).
+
+- `error_message_regex`  - (Optional) A list of regex patterns matching error messages that trigger a retry.
+- `interval_seconds`     - (Optional) Initial interval between retries in seconds.
+- `max_interval_seconds` - (Optional) Maximum interval between retries in seconds.
+
+See <https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource#retry> for full semantics.
+DESCRIPTION
+}
+
 variable "role_assignments" {
   type = map(object({
+    name                                   = optional(string, null)
     role_definition_id_or_name             = string
     principal_id                           = string
     description                            = optional(string, null)
@@ -345,6 +449,7 @@ variable "role_assignments" {
   description = <<DESCRIPTION
   A map of role assignments to create on this resource. The map key is deliberately arbitrary to avoid issues where map keys maybe unknown at plan time.
 
+  - `name` - (Optional) The name of the role assignment. If not set, a random UUID will be generated.
   - `role_definition_id_or_name` - The ID or name of the role definition to assign to the principal.
   - `principal_id` - The ID of the principal to assign the role to.
   - `description` - The description of the role assignment.
@@ -388,4 +493,22 @@ variable "tags" {
   description = <<DESCRIPTION
   A map of tags that will be applied to the Static Web App.
   DESCRIPTION
+}
+
+variable "timeouts" {
+  type = object({
+    create = optional(string)
+    read   = optional(string)
+    update = optional(string)
+    delete = optional(string)
+  })
+  default     = null
+  description = <<DESCRIPTION
+Default per-operation timeouts applied to every `azapi` resource managed by the module. Defaults to `null` (provider defaults). Each value is a Go duration string (e.g. `30m`, `1h`).
+
+- `create` - (Optional) Timeout for create operations.
+- `read`   - (Optional) Timeout for read operations.
+- `update` - (Optional) Timeout for update operations.
+- `delete` - (Optional) Timeout for delete operations.
+DESCRIPTION
 }

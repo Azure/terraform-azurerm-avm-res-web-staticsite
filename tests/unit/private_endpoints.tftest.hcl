@@ -1,48 +1,60 @@
 mock_provider "azapi" {
-  alias = "mocked"
   mock_data "azapi_client_config" {
     defaults = {
       subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000"
     }
   }
-}
-
-mock_provider "azurerm" {
-  alias = "mocked"
-
-  mock_resource "azurerm_static_web_app" {
+  mock_data "azapi_resource" {
     defaults = {
-      id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/site/providers/Microsoft.Web/staticSites/site"
-      default_host_name = "site.azurestaticapps.net"
-      api_key           = "mock-api-key"
+      output = { private_ip_address = "10.0.0.4" }
     }
   }
-
-  mock_resource "azurerm_private_endpoint" {
+  mock_data "azapi_resource_list" {
+    defaults = {
+      output = { results = [] }
+    }
+  }
+  mock_data "azapi_resource_action" {
+    defaults = {
+      sensitive_output = { api_key = "mock-api-key" }
+    }
+  }
+  mock_resource "azapi_resource" {
     defaults = {
       id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/endpoints/providers/Microsoft.Network/privateEndpoints/endpoint"
+      output = {
+        properties = {
+          customDnsConfigs  = []
+          networkInterfaces = [{ id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/endpoints/providers/Microsoft.Network/networkInterfaces/nic" }]
+        }
+      }
     }
+  }
+}
+
+mock_provider "random" {}
+
+mock_provider "time" {}
+
+override_resource {
+  target = azapi_resource.this
+  values = {
+    id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/site/providers/Microsoft.Web/staticSites/site"
+    output = { properties = { defaultHostname = "site.azurestaticapps.net" } }
   }
 }
 
 variables {
-  name                = "site"
-  location            = "eastus2"
-  resource_group_name = "site"
-  enable_telemetry    = false
-  sku_size            = "Standard"
-  sku_tier            = "Standard"
+  name             = "site"
+  location         = "eastus2"
+  parent_id        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/site"
+  enable_telemetry = false
+  sku_size         = "Standard"
+  sku_tier         = "Standard"
 }
 
 run "defaults_preserve_endpoint_names_and_static_sites" {
   command = apply
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
 
   variables {
     private_endpoints = {
@@ -59,30 +71,23 @@ run "defaults_preserve_endpoint_names_and_static_sites" {
   }
 
   assert {
-    condition     = azurerm_private_endpoint.this["primary"].name == "pep-site" && one(azurerm_private_endpoint.this["primary"].private_service_connection).name == "pse-site"
+    condition     = azapi_resource.private_endpoints["primary"].name == "pep-site" && one(azapi_resource.private_endpoints["primary"].body.properties.privateLinkServiceConnections).name == "pse-site"
     error_message = "Default endpoint and connection names must remain unchanged."
   }
 
   assert {
-    condition     = one(one(azurerm_private_endpoint.this["primary"].private_service_connection).subresource_names) == "staticSites" && one(azurerm_private_endpoint.this["primary"].ip_configuration).member_name == "staticSites" && one(azurerm_private_endpoint.this["primary"].ip_configuration).subresource_name == "staticSites"
+    condition     = one(one(azapi_resource.private_endpoints["primary"].body.properties.privateLinkServiceConnections).properties.groupIds) == "staticSites" && one(azapi_resource.private_endpoints["primary"].body.properties.ipConfigurations).properties.memberName == "staticSites" && one(azapi_resource.private_endpoints["primary"].body.properties.ipConfigurations).properties.groupId == "staticSites"
     error_message = "Omitted subresource and member names must preserve staticSites."
   }
 
   assert {
-    condition     = length(azurerm_private_endpoint.this_unmanaged_dns_zone_groups) == 0 && length(azurerm_private_endpoint.this["primary"].private_dns_zone_group) == 0 && length(azurerm_management_lock.pe) == 0 && length(azurerm_role_assignment.pe) == 0
+    condition     = length(azapi_resource.private_endpoints_unmanaged_dns_zone_groups) == 0 && length(azapi_resource.private_dns_zone_groups) == 0 && length(azapi_resource.private_endpoint_locks) == 0 && length(azapi_resource.private_endpoint_role_assignments) == 0
     error_message = "Defaults must not create duplicate endpoints, DNS groups, locks or roles."
   }
 }
 
 run "managed_dns_honors_supported_settings" {
   command = apply
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
 
   variables {
     lock = {
@@ -129,40 +134,35 @@ run "managed_dns_honors_supported_settings" {
   }
 
   assert {
-    condition     = azurerm_private_endpoint.this["primary"].name == "endpoint" && azurerm_private_endpoint.this["primary"].resource_group_name == "endpoints" && azurerm_private_endpoint.this["primary"].location == "westus2" && azurerm_private_endpoint.this["primary"].custom_network_interface_name == "endpoint-nic" && one(azurerm_private_endpoint.this["primary"].private_service_connection).name == "connection"
+    condition     = azapi_resource.private_endpoints["primary"].name == "endpoint" && azapi_resource.private_endpoints["primary"].parent_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/endpoints" && azapi_resource.private_endpoints["primary"].location == "westus2" && azapi_resource.private_endpoints["primary"].body.properties.customNetworkInterfaceName == "endpoint-nic" && one(azapi_resource.private_endpoints["primary"].body.properties.privateLinkServiceConnections).name == "connection"
     error_message = "Consumer endpoint names, resource group and location must be honored."
   }
 
   assert {
-    condition     = one(azurerm_private_endpoint.this["primary"].ip_configuration).member_name == "custom-member" && one(azurerm_private_endpoint.this["primary"].ip_configuration).private_ip_address == "10.0.0.4" && one(azurerm_private_endpoint.this["primary"].private_dns_zone_group).name == "zones"
+    condition     = one(azapi_resource.private_endpoints["primary"].body.properties.ipConfigurations).properties.memberName == "custom-member" && one(azapi_resource.private_endpoints["primary"].body.properties.ipConfigurations).properties.privateIPAddress == "10.0.0.4" && azapi_resource.private_dns_zone_groups["primary"].name == "zones"
     error_message = "Managed DNS and custom IP configuration settings must be honored."
   }
 
   assert {
-    condition     = azurerm_role_assignment.pe["primary-reader"].name == "11111111-1111-1111-1111-111111111111" && azurerm_role_assignment.pe["primary-reader"].description == "Endpoint reader" && azurerm_role_assignment.pe["primary-reader"].scope == azurerm_private_endpoint.this["primary"].id
+    condition     = azapi_resource.private_endpoint_role_assignments["primary-reader"].name == "11111111-1111-1111-1111-111111111111" && azapi_resource.private_endpoint_role_assignments["primary-reader"].body.properties.description == "Endpoint reader" && azapi_resource.private_endpoint_role_assignments["primary-reader"].parent_id == azapi_resource.private_endpoints["primary"].id
     error_message = "Endpoint role names, descriptions and scope must be honored."
   }
 
   assert {
-    condition     = azurerm_management_lock.pe["primary"].lock_level == "ReadOnly" && azurerm_management_lock.pe["primary"].name == "endpoint-lock" && azurerm_management_lock.pe["primary"].notes == "Endpoint notes" && azurerm_management_lock.pe["primary"].scope == azurerm_private_endpoint.this["primary"].id
+    condition     = azapi_resource.private_endpoint_locks["primary"].body.properties.level == "ReadOnly" && azapi_resource.private_endpoint_locks["primary"].name == "endpoint-lock" && azapi_resource.private_endpoint_locks["primary"].body.properties.notes == "Endpoint notes" && azapi_resource.private_endpoint_locks["primary"].parent_id == azapi_resource.private_endpoints["primary"].id
     error_message = "Explicit endpoint locks must override inheritance and retain their notes."
   }
 
   assert {
-    condition     = azurerm_private_endpoint_application_security_group_association.this["primary-primary"].private_endpoint_id == azurerm_private_endpoint.this["primary"].id && output.resource_private_endpoints["primary"].id == azurerm_private_endpoint.this["primary"].id
+    condition     = one(azapi_resource.private_endpoints["primary"].body.properties.applicationSecurityGroups).id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network/providers/Microsoft.Network/applicationSecurityGroups/endpoints" && output.resource_private_endpoints["primary"].id == azapi_resource.private_endpoints["primary"].id
     error_message = "Associations and outputs must reference the managed endpoint."
   }
 }
 
 run "unmanaged_dns_honors_settings_without_a_parent_lock" {
   command = apply
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
+  # The mock provider does not replace a role assignment whose name changed, so this run starts afresh.
+  state_key = "unmanaged"
 
   variables {
     private_endpoints_manage_dns_zone_group = false
@@ -198,35 +198,28 @@ run "unmanaged_dns_honors_settings_without_a_parent_lock" {
   }
 
   assert {
-    condition     = length(azurerm_private_endpoint.this) == 0 && length(azurerm_private_endpoint.this_unmanaged_dns_zone_groups) == 1 && length(azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].private_dns_zone_group) == 0
+    condition     = length(azapi_resource.private_endpoints) == 0 && length(azapi_resource.private_endpoints_unmanaged_dns_zone_groups) == 1 && length(azapi_resource.private_dns_zone_groups) == 0
     error_message = "Unmanaged DNS must use only the existing unmanaged endpoint address and not own a DNS group."
   }
 
   assert {
-    condition     = azurerm_management_lock.pe["primary"].name == "lock-pe-site" && azurerm_management_lock.pe["primary"].lock_level == "CanNotDelete" && azurerm_management_lock.pe["primary"].notes == "Unmanaged endpoint notes"
+    condition     = azapi_resource.private_endpoint_locks["primary"].name == "lock-pe-site" && azapi_resource.private_endpoint_locks["primary"].body.properties.level == "CanNotDelete" && azapi_resource.private_endpoint_locks["primary"].body.properties.notes == "Unmanaged endpoint notes"
     error_message = "An explicit lock with no parent or name must work with a stable default name."
   }
 
   assert {
-    condition     = azurerm_role_assignment.pe["primary-reader"].name == "33333333-3333-3333-3333-333333333333" && azurerm_role_assignment.pe["primary-reader"].description == "Unmanaged endpoint reader" && one(azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].ip_configuration).member_name == "custom-member"
+    condition     = azapi_resource.private_endpoint_role_assignments["primary-reader"].name == "33333333-3333-3333-3333-333333333333" && azapi_resource.private_endpoint_role_assignments["primary-reader"].body.properties.description == "Unmanaged endpoint reader" && one(azapi_resource.private_endpoints_unmanaged_dns_zone_groups["primary"].body.properties.ipConfigurations).properties.memberName == "custom-member"
     error_message = "Unmanaged endpoints must honor role and member settings."
   }
 
   assert {
-    condition     = azurerm_management_lock.pe["primary"].scope == azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].id && azurerm_role_assignment.pe["primary-reader"].scope == azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].id && azurerm_private_endpoint_application_security_group_association.this["primary-primary"].private_endpoint_id == azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].id && output.resource_private_endpoints["primary"].id == azurerm_private_endpoint.this_unmanaged_dns_zone_groups["primary"].id
+    condition     = azapi_resource.private_endpoint_locks["primary"].parent_id == azapi_resource.private_endpoints_unmanaged_dns_zone_groups["primary"].id && azapi_resource.private_endpoint_role_assignments["primary-reader"].parent_id == azapi_resource.private_endpoints_unmanaged_dns_zone_groups["primary"].id && one(azapi_resource.private_endpoints_unmanaged_dns_zone_groups["primary"].body.properties.applicationSecurityGroups).id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network/providers/Microsoft.Network/applicationSecurityGroups/endpoints" && output.resource_private_endpoints["primary"].id == azapi_resource.private_endpoints_unmanaged_dns_zone_groups["primary"].id
     error_message = "Unmanaged locks, roles, associations and output must all reference the same endpoint."
   }
 }
 
 run "parent_lock_inheritance_preserves_names" {
   command = apply
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
 
   variables {
     lock = {
@@ -241,20 +234,13 @@ run "parent_lock_inheritance_preserves_names" {
   }
 
   assert {
-    condition     = azurerm_management_lock.this[0].name == "lock-site" && azurerm_management_lock.pe["primary"].name == "lock-endpoint" && azurerm_management_lock.pe["primary"].lock_level == "CanNotDelete"
+    condition     = azapi_resource.lock[0].name == "lock-site" && azapi_resource.private_endpoint_locks["primary"].name == "lock-endpoint" && azapi_resource.private_endpoint_locks["primary"].body.properties.level == "CanNotDelete"
     error_message = "Inherited parent lock kind and default lock names must remain unchanged."
   }
 }
 
 run "lock_inheritance_can_be_disabled" {
   command = apply
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
 
   variables {
     all_child_resources_inherit_lock = false
@@ -270,20 +256,13 @@ run "lock_inheritance_can_be_disabled" {
   }
 
   assert {
-    condition     = length(azurerm_management_lock.this) == 1 && length(azurerm_management_lock.pe) == 0
+    condition     = length(azapi_resource.lock) == 1 && length(azapi_resource.private_endpoint_locks) == 0
     error_message = "Disabling both inheritance flags must leave the endpoint unlocked."
   }
 }
 
 run "invalid_subnet_is_rejected" {
   command = plan
-
-  providers = {
-    azapi   = azapi.mocked
-    azurerm = azurerm.mocked
-
-
-  }
 
   variables {
     private_endpoints = {

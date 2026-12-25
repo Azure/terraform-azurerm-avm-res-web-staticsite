@@ -8,36 +8,96 @@ Private endpoints default to the `staticSites` subresource and IP configuration 
 
  > Note: After the Static Site is provisioned, you'll need to associate your target repository, which contains your web app, to the Static Site, by following the Azure Static Site document. This includes manually configuring the respective YAML file for the GitHub Actions workflow to run.
 
+## Upgrading from a version that used the AzureRM provider
+
+Versions up to 0.7.x managed the resources with the AzureRM provider. This version uses AzAPI for all of
+them and includes `moved` blocks, so the static web app, custom domains, DNS records, role assignments,
+locks and private endpoints move to their AzAPI addresses without being recreated.
+
+1. Replace `resource_group_name` with `parent_id`, the resource ID of the resource group:
+
+   ```hcl
+   parent_id = "/subscriptions/<subscription-id>/resourceGroups/<resource-group-name>"
+   ```
+
+1. If the module manages private DNS zone groups, add the `import` block described below.
+1. Run `terraform init -upgrade`, then `terraform plan`. Expect in-place updates. Do not apply a plan that
+   destroys or replaces any of the resources being migrated.
+
+When `repository_url` is not set, the plan can show `branch`, `provider` and `repositoryUrl` changing to
+placeholder values, for example `"main" -> ""`. AzAPI shows the configured body, but these paths are in
+`ignore_body_changes`: during the apply it reads the live values and sends those, so the repository stays
+connected.
+
+These cases need extra steps:
+
+- **Private DNS zone groups managed by the module** (`private_endpoints_manage_dns_zone_group` is true, the
+  default, and a private endpoint sets `private_dns_zone_resource_ids`). The AzureRM provider kept the zone
+  group inside the private endpoint, so there is no address to move. Import each one once, or the apply
+  stops with `Resource already exists`:
+
+  ```hcl
+  import {
+    to = module.<module-name>.azapi_resource.private_dns_zone_groups["<key>"]
+    id = "/subscriptions/<subscription-id>/resourceGroups/<resource-group-name>/providers/Microsoft.Network/privateEndpoints/<private-endpoint-name>/privateDnsZoneGroups/<zone-group-name>?api-version=2025-05-01"
+  }
+  ```
+
+- **`ReadOnly` lock.** The upgrade updates the resources in place, which a `ReadOnly` lock blocks. Remove the
+  lock with the old version first, then upgrade and restore it.
+
+- **Cross-tenant role assignments** (those that set `delegated_managed_identity_resource_id`). The AzureRM
+  provider stored their ID with a `|<tenant-id>` suffix that the `moved` block cannot convert. Remove each
+  one from the state and import it at its new address.
+
+Other differences from the AzureRM version:
+
+- App settings are sent to Azure when they change in the configuration. Changes made outside Terraform are not
+  detected, because Azure returns app settings only through a separate action that AzAPI cannot use for this.
+- The basic authentication password is no longer stored in the state, only its SHA-256 hash.
+- A custom domain with `dns-txt-token` validation: AzAPI waits until Azure has validated the domain, while the
+  AzureRM provider stopped when the validation token was available. Add the TXT record while the apply is
+  running. The token is shown on the static web app's custom domains page in the Azure portal.
+- Set `api_key_output_enabled = false` to keep the deployment token out of the state.
+- The `resource` and `resource_private_endpoints` outputs return the attributes listed in their descriptions
+  instead of the entire AzureRM resources.
+
 <!-- markdownlint-disable MD033 -->
 ## Requirements
 
 The following requirements are needed by this module:
 
-- <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) (>= 1.11.0)
+- <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) (>= 1.11, < 2.0)
 
 - <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) (~> 2.12)
 
-- <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) (~> 4.0, ~> 4.3, < 5.0.0)
+- <a name="requirement_time"></a> [time](#requirement\_time) (~> 0.12)
 
 ## Resources
 
 The following resources are used by this module:
 
+- [azapi_resource.custom_domains](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.dns_cname_records](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.dns_txt_records](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.lock](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_dns_zone_groups](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_endpoint_locks](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_endpoint_role_assignments](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_endpoints](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_endpoints_unmanaged_dns_zone_groups](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.role_assignments](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
 - [azapi_resource.telemetry](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
-- [azapi_update_resource.this](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/update_resource) (resource)
-- [azurerm_dns_cname_record.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/dns_cname_record) (resource)
-- [azurerm_dns_txt_record.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/dns_txt_record) (resource)
-- [azurerm_management_lock.pe](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/management_lock) (resource)
-- [azurerm_management_lock.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/management_lock) (resource)
-- [azurerm_private_endpoint.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint) (resource)
-- [azurerm_private_endpoint.this_unmanaged_dns_zone_groups](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint) (resource)
-- [azurerm_private_endpoint_application_security_group_association.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint_application_security_group_association) (resource)
-- [azurerm_role_assignment.pe](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/role_assignment) (resource)
-- [azurerm_role_assignment.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/role_assignment) (resource)
-- [azurerm_static_web_app.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/static_web_app) (resource)
-- [azurerm_static_web_app_custom_domain.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/static_web_app_custom_domain) (resource)
+- [azapi_resource.this](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource_action.app_settings](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource_action) (resource)
+- [azapi_resource_action.app_settings_removal](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource_action) (resource)
+- [azapi_resource_action.basic_auth_removal](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource_action) (resource)
+- [azapi_update_resource.basic_auth](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/update_resource) (resource)
 - [terraform_data.telemetry](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) (resource)
+- [time_sleep.lock_removal](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) (resource)
 - [azapi_client_config.telemetry](https://registry.terraform.io/providers/Azure/azapi/latest/docs/data-sources/client_config) (data source)
+- [azapi_resource.private_endpoint_network_interfaces](https://registry.terraform.io/providers/Azure/azapi/latest/docs/data-sources/resource) (data source)
+- [azapi_resource_action.secrets](https://registry.terraform.io/providers/Azure/azapi/latest/docs/data-sources/resource_action) (data source)
 
 <!-- markdownlint-disable MD013 -->
 ## Required Inputs
@@ -56,9 +116,11 @@ Description: The name of the this resource.
 
 Type: `string`
 
-### <a name="input_resource_group_name"></a> [resource\_group\_name](#input\_resource\_group\_name)
+### <a name="input_parent_id"></a> [parent\_id](#input\_parent\_id)
 
-Description: The resource group where the resources will be deployed.
+Description: The fully-qualified ARM resource ID of the existing resource group into which the static web app will be deployed, for example `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg`. Changing this forces a new resource to be created.
+
+This module does not create the resource group.
 
 Type: `string`
 
@@ -77,6 +139,14 @@ Default: `true`
 ### <a name="input_all_child_resources_inherit_tags"></a> [all\_child\_resources\_inherit\_tags](#input\_all\_child\_resources\_inherit\_tags)
 
 Description: Whether all child resources should inherit the tags of the parent resource.
+
+Type: `bool`
+
+Default: `true`
+
+### <a name="input_api_key_output_enabled"></a> [api\_key\_output\_enabled](#input\_api\_key\_output\_enabled)
+
+Description: Whether to read the API key (deployment token) for the `api_key` output, which stores it in the Terraform state. Set to `false` when nothing uses the output. Defaults to `true`.
 
 Type: `bool`
 
@@ -221,16 +291,55 @@ Type: `bool`
 
 Default: `true`
 
-### <a name="input_lock"></a> [lock](#input\_lock)
+### <a name="input_ignore_body_changes"></a> [ignore\_body\_changes](#input\_ignore\_body\_changes)
 
-Description: The lock level to apply. Default is `None`. Possible values are `CanNotDelete` and `ReadOnly`.
+Description: Paths in each resource's `body` whose changes the AzAPI provider ignores. Prefer Terraform's `lifecycle.ignore_changes` when the paths are static; use this variable when the paths must be derived from variables or other non-static values.
+
+Paths use dot notation, for example `properties.sku.name`. Individual list items cannot be targeted — ignore the whole list property instead. Configuration changes at an ignored path are **not** sent to Azure until that path is removed from the list.
+
+Supplying a non-empty value requires Terraform 1.11 or later, because `ignore_body_changes` is a write-only argument. Changes take effect only after an apply, because the value is held in provider-private state.
+
+- `authorization_locks` - Ignored body paths for the management locks on the static web app and the private endpoints.
+- `authorization_role_assignments` - Ignored body paths for the role assignments.
+- `network_dns_zones_cname` - Ignored body paths for the CNAME records of the custom domains.
+- `network_dns_zones_txt` - Ignored body paths for the TXT records of the custom domains.
+- `network_private_endpoints` - Ignored body paths for the private endpoints.
+- `network_private_endpoints_private_dns_zone_groups` - Ignored body paths for the private DNS zone groups.
+- `web_static_sites` - Ignored body paths for the static web app.
+- `web_static_sites_custom_domains` - Ignored body paths for the custom domains.
 
 Type:
 
 ```hcl
 object({
-    kind = string
-    name = optional(string, null)
+    authorization_locks                               = optional(list(string), [])
+    authorization_role_assignments                    = optional(list(string), [])
+    network_dns_zones_cname                           = optional(list(string), [])
+    network_dns_zones_txt                             = optional(list(string), [])
+    network_private_endpoints                         = optional(list(string), [])
+    network_private_endpoints_private_dns_zone_groups = optional(list(string), [])
+    web_static_sites                                  = optional(list(string), [])
+    web_static_sites_custom_domains                   = optional(list(string), [])
+  })
+```
+
+Default: `{}`
+
+### <a name="input_lock"></a> [lock](#input\_lock)
+
+Description: The lock to apply to the static web app.
+
+- `kind` - (Required) The type of lock. Possible values are `CanNotDelete` and `ReadOnly`.
+- `name` - (Optional) The name of the lock. Defaults to `lock-<name of the static web app>`.
+- `notes` - (Optional) Notes about the lock. Defaults to a text that says what the lock prevents.
+
+Type:
+
+```hcl
+object({
+    kind  = string
+    name  = optional(string, null)
+    notes = optional(string, null)
   })
 ```
 
@@ -368,10 +477,67 @@ Type: `string`
 
 Default: `null`
 
+### <a name="input_resource_types"></a> [resource\_types](#input\_resource\_types)
+
+Description: AzAPI resource types and API versions used by the module, in `<provider>/<resource>@<api-version>` form. Each key defaults to a tested value; supply only the keys you want to override, for example to target a sovereign cloud that serves older API versions.
+
+- `authorization_locks` - The management locks on the static web app and the private endpoints.
+- `authorization_role_assignments` - The role assignments.
+- `network_dns_zones_cname` - The CNAME records of the custom domains.
+- `network_dns_zones_txt` - The TXT records of the custom domains.
+- `network_private_endpoints` - The private endpoints.
+- `network_private_endpoints_private_dns_zone_groups` - The private DNS zone groups.
+- `web_static_sites` - The static web app.
+- `web_static_sites_basic_auth` - The basic authentication settings.
+- `web_static_sites_config` - The app settings.
+- `web_static_sites_custom_domains` - The custom domains.
+
+Type:
+
+```hcl
+object({
+    authorization_locks                               = optional(string, "Microsoft.Authorization/locks@2020-05-01")
+    authorization_role_assignments                    = optional(string, "Microsoft.Authorization/roleAssignments@2022-04-01")
+    network_dns_zones_cname                           = optional(string, "Microsoft.Network/dnsZones/CNAME@2018-05-01")
+    network_dns_zones_txt                             = optional(string, "Microsoft.Network/dnsZones/TXT@2018-05-01")
+    network_private_endpoints                         = optional(string, "Microsoft.Network/privateEndpoints@2025-05-01")
+    network_private_endpoints_private_dns_zone_groups = optional(string, "Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01")
+    web_static_sites                                  = optional(string, "Microsoft.Web/staticSites@2025-03-01")
+    web_static_sites_basic_auth                       = optional(string, "Microsoft.Web/staticSites/basicAuth@2025-03-01")
+    web_static_sites_config                           = optional(string, "Microsoft.Web/staticSites/config@2025-03-01")
+    web_static_sites_custom_domains                   = optional(string, "Microsoft.Web/staticSites/customDomains@2025-03-01")
+  })
+```
+
+Default: `{}`
+
+### <a name="input_retry"></a> [retry](#input\_retry)
+
+Description: Retry configuration applied to every `azapi` resource managed by the module. Defaults to `null` (no custom retry).
+
+- `error_message_regex`  - (Optional) A list of regex patterns matching error messages that trigger a retry.
+- `interval_seconds`     - (Optional) Initial interval between retries in seconds.
+- `max_interval_seconds` - (Optional) Maximum interval between retries in seconds.
+
+See <https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource#retry> for full semantics.
+
+Type:
+
+```hcl
+object({
+    error_message_regex  = optional(list(string))
+    interval_seconds     = optional(number)
+    max_interval_seconds = optional(number)
+  })
+```
+
+Default: `null`
+
 ### <a name="input_role_assignments"></a> [role\_assignments](#input\_role\_assignments)
 
 Description:   A map of role assignments to create on this resource. The map key is deliberately arbitrary to avoid issues where map keys maybe unknown at plan time.
 
+  - `name` - (Optional) The name of the role assignment. If not set, a random UUID will be generated.
   - `role_definition_id_or_name` - The ID or name of the role definition to assign to the principal.
   - `principal_id` - The ID of the principal to assign the role to.
   - `description` - The description of the role assignment.
@@ -389,6 +555,7 @@ Type:
 
 ```hcl
 map(object({
+    name                                   = optional(string, null)
     role_definition_id_or_name             = string
     principal_id                           = string
     description                            = optional(string, null)
@@ -426,13 +593,35 @@ Type: `map(string)`
 
 Default: `null`
 
+### <a name="input_timeouts"></a> [timeouts](#input\_timeouts)
+
+Description: Default per-operation timeouts applied to every `azapi` resource managed by the module. Defaults to `null` (provider defaults). Each value is a Go duration string (e.g. `30m`, `1h`).
+
+- `create` - (Optional) Timeout for create operations.
+- `read`   - (Optional) Timeout for read operations.
+- `update` - (Optional) Timeout for update operations.
+- `delete` - (Optional) Timeout for delete operations.
+
+Type:
+
+```hcl
+object({
+    create = optional(string)
+    read   = optional(string)
+    update = optional(string)
+    delete = optional(string)
+  })
+```
+
+Default: `null`
+
 ## Outputs
 
 The following outputs are exported:
 
 ### <a name="output_api_key"></a> [api\_key](#output\_api\_key)
 
-Description: The API key of this static web app.
+Description: The API key (deployment token) of this static web app. Null when `api_key_output_enabled` is false.
 
 ### <a name="output_domains"></a> [domains](#output\_domains)
 
@@ -444,7 +633,15 @@ Description: The name of the static web app.
 
 ### <a name="output_resource"></a> [resource](#output\_resource)
 
-Description: This is the full output for the resource.
+Description: The static web app, with the attribute names the AzureRM provider used:
+
+- `api_key` - The API key (deployment token). Null when `api_key_output_enabled` is false.
+- `default_host_name` - The default hostname.
+- `id` - The resource ID.
+- `identity` - A list with the managed identity, as an object with `type`, `identity_ids`, `principal_id` and `tenant_id`. Empty when no identity is configured.
+- `location` - The Azure region.
+- `name` - The name.
+- `tags` - The tags.
 
 ### <a name="output_resource_id"></a> [resource\_id](#output\_resource\_id)
 
@@ -452,7 +649,24 @@ Description: The ID of the static web app.
 
 ### <a name="output_resource_private_endpoints"></a> [resource\_private\_endpoints](#output\_resource\_private\_endpoints)
 
-Description: A map of private endpoints. The map key is the supplied input to var.private\_endpoints. The map value is the entire azurerm\_private\_endpoint resource.
+Description: A map of private endpoints. The map key is the key of the `var.private_endpoints` map entry. The  
+attributes below keep the names and shapes the AzureRM provider used, so references such as
+`private_service_connection[0].private_ip_address` continue to work:
+
+- `id` - The resource ID of the private endpoint.
+- `name` - The name of the private endpoint.
+- `location` - The Azure location of the private endpoint.
+- `subnet_id` - The resource ID of the subnet the private endpoint is in.
+- `tags` - The tags of the private endpoint.
+- `custom_dns_configs` - A list of objects with `fqdn` and `ip_addresses`. Azure reports these only  
+  for a private endpoint that is not linked to a private DNS zone.
+- `network_interface` - A list with the private endpoint's network interface, as an object with `id`  
+  and `name`.
+- `private_dns_zone_group` - A list with the private DNS zone group this module manages, as an object  
+  with `id`, `name` and `private_dns_zone_ids`. Empty when the module does not manage it.
+- `private_service_connection` - A list with the private service connection, as an object with
+  `name`, `is_manual_connection`, `private_connection_resource_id`, `subresource_names` and
+  `private_ip_address`.
 
 ### <a name="output_resource_uri"></a> [resource\_uri](#output\_resource\_uri)
 
@@ -460,7 +674,13 @@ Description: The default hostname of the static web app.
 
 ## Modules
 
-No modules.
+The following Modules are called:
+
+### <a name="module_avm_interfaces"></a> [avm\_interfaces](#module\_avm\_interfaces)
+
+Source: Azure/avm-utl-interfaces/azure
+
+Version: 0.10.2
 
 <!-- markdownlint-disable-next-line MD041 -->
 ## Data Collection
