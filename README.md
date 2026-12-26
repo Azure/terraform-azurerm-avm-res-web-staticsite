@@ -54,7 +54,7 @@ Other differences from the AzureRM version:
 
 - App settings are sent to Azure when they change in the configuration. Changes made outside Terraform are not
   detected, because Azure returns app settings only through a separate action that AzAPI cannot use for this.
-- The basic authentication password is no longer stored in the state, only its SHA-256 hash.
+- The basic authentication password is no longer stored in the state. AzAPI keeps a SHA-256 hash of the request values to notice changes.
 - A custom domain with `dns-txt-token` validation: AzAPI waits until Azure has validated the domain, while the
   AzureRM provider stopped when the validation token was available. Add the TXT record while the apply is
   running. The token is shown on the static web app's custom domains page in the Azure portal.
