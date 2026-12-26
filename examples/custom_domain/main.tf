@@ -1,10 +1,10 @@
 terraform {
-  required_version = ">= 1.11.0"
+  required_version = ">= 1.11, < 2.0"
 
   required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+    azapi = {
+      source  = "Azure/azapi"
+      version = "~> 2.12"
     }
     random = {
       source  = "hashicorp/random"
@@ -13,13 +13,7 @@ terraform {
   }
 }
 
-provider "azurerm" {
-  features {
-    resource_group {
-      prevent_deletion_if_contains_resources = false
-    }
-  }
-}
+provider "azapi" {}
 
 # This ensures we have unique CAF compliant names for our resources.
 module "naming" {
@@ -33,19 +27,24 @@ resource "random_integer" "region_index" {
   min = 0
 }
 
+data "azapi_client_config" "current" {}
+
 # This is required for resource modules
-resource "azurerm_resource_group" "example" {
-  location = local.azure_regions[random_integer.region_index.result]
-  name     = module.naming.resource_group.name_unique
+resource "azapi_resource" "resource_group" {
+  location               = local.azure_regions[random_integer.region_index.result]
+  name                   = module.naming.resource_group.name_unique
+  parent_id              = data.azapi_client_config.current.subscription_resource_id
+  type                   = "Microsoft.Resources/resourceGroups@2025-04-01"
+  response_export_values = []
 }
 
 # This is the module call
 module "staticsite" {
   source = "../../"
 
-  location            = azurerm_resource_group.example.location
-  name                = "${module.naming.static_web_app.name_unique}-custom-domain"
-  resource_group_name = azurerm_resource_group.example.name
+  location  = azapi_resource.resource_group.location
+  name      = "${module.naming.static_web_app.name_unique}-custom-domain"
+  parent_id = azapi_resource.resource_group.id
   app_settings = {
 
   }

@@ -6,12 +6,12 @@ This deploys the module as a Standard SKU Static Web App.
 
 ```hcl
 terraform {
-  required_version = ">= 1.11.0"
+  required_version = ">= 1.11, < 2.0"
 
   required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+    azapi = {
+      source  = "Azure/azapi"
+      version = "~> 2.12"
     }
     random = {
       source  = "hashicorp/random"
@@ -20,13 +20,7 @@ terraform {
   }
 }
 
-provider "azurerm" {
-  features {
-    resource_group {
-      prevent_deletion_if_contains_resources = false
-    }
-  }
-}
+provider "azapi" {}
 
 # This ensures we have unique CAF compliant names for our resources.
 module "naming" {
@@ -40,57 +34,83 @@ resource "random_integer" "region_index" {
   min = 0
 }
 
-# data "azurerm_client_config" "this" {}
-
-# data "azurerm_role_definition" "example" {
-#   name = "Contributor"
-# }
+data "azapi_client_config" "current" {}
 
 # This is required for resource modules
-resource "azurerm_resource_group" "example" {
-  location = local.azure_regions[random_integer.region_index.result]
-  name     = module.naming.resource_group.name_unique
+resource "azapi_resource" "resource_group" {
+  location               = local.azure_regions[random_integer.region_index.result]
+  name                   = module.naming.resource_group.name_unique
+  parent_id              = data.azapi_client_config.current.subscription_resource_id
+  type                   = "Microsoft.Resources/resourceGroups@2025-04-01"
+  response_export_values = []
 }
 
-resource "azurerm_virtual_network" "example" {
-  location            = azurerm_resource_group.example.location
-  name                = module.naming.virtual_network.name_unique
-  resource_group_name = azurerm_resource_group.example.name
-  address_space       = ["192.168.0.0/24"]
+resource "azapi_resource" "virtual_network" {
+  location  = azapi_resource.resource_group.location
+  name      = module.naming.virtual_network.name_unique
+  parent_id = azapi_resource.resource_group.id
+  type      = "Microsoft.Network/virtualNetworks@2025-05-01"
+  body = {
+    properties = {
+      addressSpace = {
+        addressPrefixes = ["192.168.0.0/24"]
+      }
+    }
+  }
+  response_export_values = []
 }
 
-resource "azurerm_subnet" "example" {
-  name                 = module.naming.subnet.name_unique
-  resource_group_name  = azurerm_resource_group.example.name
-  virtual_network_name = azurerm_virtual_network.example.name
-  address_prefixes     = ["192.168.0.0/24"]
+resource "azapi_resource" "subnet" {
+  name      = module.naming.subnet.name_unique
+  parent_id = azapi_resource.virtual_network.id
+  type      = "Microsoft.Network/virtualNetworks/subnets@2025-05-01"
+  body = {
+    properties = {
+      addressPrefix = "192.168.0.0/24"
+    }
+  }
+  response_export_values = []
 }
 
-resource "azurerm_private_dns_zone" "example" {
-  name                = local.azurerm_private_dns_zone_resource_name
-  resource_group_name = azurerm_resource_group.example.name
+resource "azapi_resource" "private_dns_zone" {
+  location               = "global"
+  name                   = local.private_dns_zone_name
+  parent_id              = azapi_resource.resource_group.id
+  type                   = "Microsoft.Network/privateDnsZones@2024-06-01"
+  response_export_values = []
 }
 
-resource "azurerm_private_dns_zone_virtual_network_link" "example" {
-  name                  = "${azurerm_virtual_network.example.name}-link"
-  private_dns_zone_name = azurerm_private_dns_zone.example.name
-  resource_group_name   = azurerm_resource_group.example.name
-  virtual_network_id    = azurerm_virtual_network.example.id
+resource "azapi_resource" "private_dns_zone_virtual_network_link" {
+  location  = "global"
+  name      = "${azapi_resource.virtual_network.name}-link"
+  parent_id = azapi_resource.private_dns_zone.id
+  type      = "Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01"
+  body = {
+    properties = {
+      registrationEnabled = false
+      virtualNetwork = {
+        id = azapi_resource.virtual_network.id
+      }
+    }
+  }
+  response_export_values = []
 }
 
-resource "azurerm_user_assigned_identity" "user" {
-  location            = azurerm_resource_group.example.location
-  name                = module.naming.user_assigned_identity.name_unique
-  resource_group_name = azurerm_resource_group.example.name
+resource "azapi_resource" "user_assigned_identity" {
+  location               = azapi_resource.resource_group.location
+  name                   = module.naming.user_assigned_identity.name_unique
+  parent_id              = azapi_resource.resource_group.id
+  type                   = "Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30"
+  response_export_values = []
 }
 
 # This is the module call
 module "staticsite" {
   source = "../../"
 
-  location            = azurerm_resource_group.example.location
-  name                = "${module.naming.static_web_app.name_unique}-interfaces"
-  resource_group_name = azurerm_resource_group.example.name
+  location  = azapi_resource.resource_group.location
+  name      = "${module.naming.static_web_app.name_unique}-interfaces"
+  parent_id = azapi_resource.resource_group.id
   app_settings = {
 
   }
@@ -98,32 +118,14 @@ module "staticsite" {
   managed_identities = {
     # Identities can only be used with the Standard SKU
     system_assigned            = true
-    user_assigned_resource_ids = [azurerm_user_assigned_identity.user.id]
+    user_assigned_resource_ids = [azapi_resource.user_assigned_identity.id]
   }
   private_endpoints = {
     # Use of private endpoints requires Standard SKU
     primary = {
       name                          = "primary-interfaces"
-      private_dns_zone_resource_ids = [azurerm_private_dns_zone.example.id]
-      subnet_resource_id            = azurerm_subnet.example.id
-
-      # lock = {
-
-      #   /*
-      #   kind = "ReadOnly"
-      #   */
-
-      #   /*
-      #   kind = "CanNotDelete"
-      #   */
-      # }
-
-      # role_assignments = {
-      #   role_assignment_1 = {
-      #     role_definition_id_or_name = data.azurerm_role_definition.example.id
-      #     principal_id               = data.azurerm_client_config.this.object_id
-      #   }
-      # }
+      private_dns_zone_resource_ids = [azapi_resource.private_dns_zone.id]
+      subnet_resource_id            = azapi_resource.subnet.id
 
       tags = {
         webapp = "${module.naming.static_web_app.name_unique}-interfaces"
@@ -138,106 +140,6 @@ module "staticsite" {
     environment = "dev-tf"
   }
 }
-
-# check "dns" {
-#   data "azurerm_private_dns_a_record" "assertion" {
-#     name                = local.split_subdomain[0]
-#     zone_name           = azurerm_private_dns_zone.example.name
-#     resource_group_name = azurerm_resource_group.example.name
-#   }
-#   assert {
-#     condition     = one(data.azurerm_private_dns_a_record.assertion.records) == one(module.staticsite.resource_private_endpoints["primary"].private_service_connection).private_ip_address
-#     error_message = "The private DNS A record for the private endpoint is not correct."
-#   }
-# }
-
-
-# VM to test private endpoint connectivity
-
-# module "regions" {
-#   source  = "Azure/avm-utl-regions/azurerm"
-#   version = "0.15.0"
-#   is_recommended = true
-# }
-
-# resource "random_integer" "zone_index" {
-#   max = length(module.regions.regions_by_name[local.azure_regions[random_integer.region_index.result]].zones)
-#   min = 1
-# }
-
-# resource "azurerm_network_security_group" "example" {
-#   location            = azurerm_resource_group.example.location
-#   name                = module.naming.network_security_group.name_unique
-#   resource_group_name = azurerm_resource_group.example.name
-# }
-
-# resource "azurerm_network_security_rule" "example" {
-#   access                      = "Allow"
-#   direction                   = "Inbound"
-#   name                        = "AllowAllRDPInbound"
-#   network_security_group_name = azurerm_network_security_group.example.name
-#   priority                    = 100
-#   protocol                    = "Tcp"
-#   resource_group_name         = azurerm_resource_group.example.name
-#   destination_address_prefix  = "*"
-#   destination_port_range      = "3389"
-#   source_address_prefix       = "*"
-#   source_port_range           = "*"
-# }
-
-# Create the virtual machine
-# module "avm_res_compute_virtualmachine" {
-#   source  = "Azure/avm-res-compute-virtualmachine/azurerm"
-#   version = "0.16.0"
-
-#   enable_telemetry = var.enable_telemetry
-
-#   resource_group_name = azurerm_resource_group.example.name
-#   location            = azurerm_resource_group.example.location
-#   name                = "${module.naming.virtual_machine.name_unique}-tf"
-#   sku_size            = module.avm_res_compute_virtualmachine_sku_selector.sku
-#   os_type             = "Windows"
-
-#   zone = random_integer.zone_index.result
-
-#   generate_admin_password_or_ssh_key = false
-#   admin_username                     = "TestAdmin"
-#   admin_password                     = "P@ssw0rd1234!"
-
-#   source_image_reference = {
-#     publisher = "MicrosoftWindowsServer"
-#     offer     = "WindowsServer"
-#     sku       = "2019-Datacenter"
-#     version   = "latest"
-#   }
-
-#   network_interfaces = {
-#     network_interface_1 = {
-#       name = "nic-${module.naming.network_interface.name_unique}-tf"
-#       ip_configurations = {
-#         ip_configuration_1 = {
-#           name                          = "${module.naming.network_interface.name_unique}-ipconfig1-public"
-#           private_ip_subnet_resource_id = azurerm_subnet.example.id
-#           create_public_ip_address      = true
-#           public_ip_address_name        = "pip-${module.naming.virtual_machine.name_unique}-tf"
-#           is_primary_ipconfiguration    = true
-#         }
-#       }
-#     }
-#   }
-
-#   tags = {
-
-#   }
-
-# }
-
-# module "avm_res_compute_virtualmachine_sku_selector" {
-#   source  = "Azure/avm-res-compute-virtualmachine/azurerm//modules/sku_selector"
-#   version = "0.16.0"
-
-#   deployment_region = azurerm_resource_group.example.location
-# }
 ```
 
 <!-- markdownlint-disable MD033 -->
@@ -245,9 +147,9 @@ module "staticsite" {
 
 The following requirements are needed by this module:
 
-- <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) (>= 1.11.0)
+- <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) (>= 1.11, < 2.0)
 
-- <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) (~> 4.0)
+- <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) (~> 2.12)
 
 - <a name="requirement_random"></a> [random](#requirement\_random) (>= 3.5.0, < 4.0.0)
 
@@ -255,13 +157,14 @@ The following requirements are needed by this module:
 
 The following resources are used by this module:
 
-- [azurerm_private_dns_zone.example](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_dns_zone) (resource)
-- [azurerm_private_dns_zone_virtual_network_link.example](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_dns_zone_virtual_network_link) (resource)
-- [azurerm_resource_group.example](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/resource_group) (resource)
-- [azurerm_subnet.example](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/subnet) (resource)
-- [azurerm_user_assigned_identity.user](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/user_assigned_identity) (resource)
-- [azurerm_virtual_network.example](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/virtual_network) (resource)
+- [azapi_resource.private_dns_zone](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.private_dns_zone_virtual_network_link](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.resource_group](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.subnet](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.user_assigned_identity](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.virtual_network](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
 - [random_integer.region_index](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/integer) (resource)
+- [azapi_client_config.current](https://registry.terraform.io/providers/Azure/azapi/latest/docs/data-sources/client_config) (data source)
 
 <!-- markdownlint-disable MD013 -->
 ## Required Inputs

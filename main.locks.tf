@@ -1,35 +1,94 @@
-resource "azurerm_management_lock" "this" {
+resource "azapi_resource" "lock" {
   count = var.lock != null ? 1 : 0
 
-  lock_level = var.lock.kind
-  name       = coalesce(var.lock.name, "lock-${var.name}")
-  scope      = azurerm_static_web_app.this.id
-  notes      = var.lock.kind == "CanNotDelete" ? "Cannot delete the resource or its child resources." : "Cannot delete or modify the resource or its child resources."
+  name      = coalesce(var.lock.name, "lock-${var.name}")
+  parent_id = azapi_resource.this.id
+  type      = var.resource_types.authorization_locks
+  body = {
+    properties = {
+      level = var.lock.kind
+      notes = coalesce(var.lock.notes, var.lock.kind == "CanNotDelete" ? "Cannot delete the resource or its child resources." : "Cannot delete or modify the resource or its child resources.")
+    }
+  }
+  ignore_body_changes    = length(var.ignore_body_changes.authorization_locks) > 0 ? var.ignore_body_changes.authorization_locks : null
+  response_export_values = []
+  retry                  = var.retry
 
-  depends_on = [
-    azurerm_static_web_app.this,
-    azurerm_private_endpoint.this,
-    azurerm_private_endpoint.this_unmanaged_dns_zone_groups,
-    azurerm_role_assignment.this,
-    azurerm_role_assignment.pe,
-    azurerm_private_endpoint_application_security_group_association.this
-  ]
+  dynamic "timeouts" {
+    for_each = var.timeouts == null ? [] : [var.timeouts]
+
+    content {
+      create = timeouts.value.create
+      delete = timeouts.value.delete
+      read   = timeouts.value.read
+      update = timeouts.value.update
+    }
+  }
+
+  # Create the lock last and remove it first. A ReadOnly lock blocks changes to the child resources.
+  depends_on = [time_sleep.lock_removal]
 }
 
-resource "azurerm_management_lock" "pe" {
+moved {
+  from = azurerm_management_lock.this
+  to   = azapi_resource.lock
+}
+
+resource "azapi_resource" "private_endpoint_locks" {
   for_each = local.private_endpoint_locks
 
-  lock_level = each.value.kind
-  name       = each.value.name
-  scope      = local.private_endpoints[each.key].id
-  notes      = each.value.notes
+  name      = each.value.name
+  parent_id = local.private_endpoint_resources[each.key].id
+  type      = var.resource_types.authorization_locks
+  body = {
+    # Notes are sent only when they are set, which is how the AzureRM provider left the locks it created.
+    properties = merge(
+      { level = each.value.kind },
+      each.value.notes == null ? {} : { notes = each.value.notes },
+    )
+  }
+  ignore_body_changes    = length(var.ignore_body_changes.authorization_locks) > 0 ? var.ignore_body_changes.authorization_locks : null
+  response_export_values = []
+  retry                  = var.retry
+
+  dynamic "timeouts" {
+    for_each = var.timeouts == null ? [] : [var.timeouts]
+
+    content {
+      create = timeouts.value.create
+      delete = timeouts.value.delete
+      read   = timeouts.value.read
+      update = timeouts.value.update
+    }
+  }
+
+  depends_on = [time_sleep.lock_removal]
+}
+
+moved {
+  from = azurerm_management_lock.pe
+  to   = azapi_resource.private_endpoint_locks
+}
+
+# Azure keeps enforcing a deleted lock for a few seconds, and the AzureRM provider waited for the lock to
+# be gone before it continued. This pause does the same: it is destroyed after the locks and before the
+# resources they protect.
+resource "time_sleep" "lock_removal" {
+  count = var.lock != null || length(local.private_endpoint_locks) > 0 ? 1 : 0
+
+  destroy_duration = "30s"
 
   depends_on = [
-    azurerm_static_web_app.this,
-    azurerm_private_endpoint.this,
-    azurerm_private_endpoint.this_unmanaged_dns_zone_groups,
-    azurerm_role_assignment.this,
-    azurerm_role_assignment.pe,
-    azurerm_private_endpoint_application_security_group_association.this
+    azapi_resource.custom_domains,
+    azapi_resource.private_dns_zone_groups,
+    azapi_resource.private_endpoint_role_assignments,
+    azapi_resource.private_endpoints,
+    azapi_resource.private_endpoints_unmanaged_dns_zone_groups,
+    azapi_resource.role_assignments,
+    azapi_resource.this,
+    azapi_resource_action.app_settings,
+    azapi_resource_action.app_settings_removal,
+    azapi_resource_action.basic_auth_removal,
+    azapi_update_resource.basic_auth,
   ]
 }

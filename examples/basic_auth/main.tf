@@ -1,10 +1,10 @@
 terraform {
-  required_version = ">= 1.12.0"
+  required_version = ">= 1.11, < 2.0"
 
   required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+    azapi = {
+      source  = "Azure/azapi"
+      version = "~> 2.12"
     }
     random = {
       source  = "hashicorp/random"
@@ -13,13 +13,7 @@ terraform {
   }
 }
 
-provider "azurerm" {
-  features {
-    resource_group {
-      prevent_deletion_if_contains_resources = false
-    }
-  }
-}
+provider "azapi" {}
 
 # This ensures we have unique CAF compliant names for our resources.
 module "naming" {
@@ -33,13 +27,16 @@ resource "random_integer" "region_index" {
   min = 0
 }
 
-# This is required for resource modules
-resource "azurerm_resource_group" "example" {
-  location = local.azure_regions[random_integer.region_index.result]
-  name     = module.naming.resource_group.name_unique
-}
+data "azapi_client_config" "current" {}
 
-data "azurerm_client_config" "current" {}
+# This is required for resource modules
+resource "azapi_resource" "resource_group" {
+  location               = local.azure_regions[random_integer.region_index.result]
+  name                   = module.naming.resource_group.name_unique
+  parent_id              = data.azapi_client_config.current.subscription_resource_id
+  type                   = "Microsoft.Resources/resourceGroups@2025-04-01"
+  response_export_values = []
+}
 
 resource "random_password" "basic_auth_password" {
   length           = 22
@@ -55,10 +52,10 @@ module "avm_res_keyvault_vault" {
   source  = "Azure/avm-res-keyvault-vault/azurerm"
   version = "0.13.1"
 
-  location                    = azurerm_resource_group.example.location
+  location                    = azapi_resource.resource_group.location
   name                        = module.naming.key_vault.name_unique
-  parent_id                   = azurerm_resource_group.example.id
-  tenant_id                   = data.azurerm_client_config.current.tenant_id
+  parent_id                   = azapi_resource.resource_group.id
+  tenant_id                   = data.azapi_client_config.current.tenant_id
   enable_telemetry            = var.enable_telemetry
   enabled_for_disk_encryption = true
   network_acls = {
@@ -68,7 +65,7 @@ module "avm_res_keyvault_vault" {
   role_assignments = {
     deployment_user_secrets = { #give the deployment user access to secrets
       role_definition_id_or_name = "Key Vault Secrets Officer"
-      principal_id               = data.azurerm_client_config.current.object_id
+      principal_id               = data.azapi_client_config.current.object_id
     }
   }
   secrets = {
@@ -94,9 +91,9 @@ module "avm_res_keyvault_vault" {
 module "staticsite" {
   source = "../../"
 
-  location            = azurerm_resource_group.example.location
-  name                = "${module.naming.static_web_app.name_unique}-basic-auth"
-  resource_group_name = azurerm_resource_group.example.name
+  location  = azapi_resource.resource_group.location
+  name      = "${module.naming.static_web_app.name_unique}-basic-auth"
+  parent_id = azapi_resource.resource_group.id
   app_settings = {
 
   }
