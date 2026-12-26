@@ -130,14 +130,12 @@ resource "azapi_update_resource" "basic_auth" {
   }
   response_export_values = []
   retry                  = var.retry
+  # The password is not stored in the state. `sensitive_body_version` is left out on purpose: with it, the
+  # password is sent only when its version changes, and Azure rejects every other update without a password.
   sensitive_body = {
     properties = {
       password = var.basic_auth.password
     }
-  }
-  # The password itself is never stored in the state. Its hash is, so that a new password is sent to Azure.
-  sensitive_body_version = {
-    "properties.password" = sha256(var.basic_auth.password)
   }
 
   dynamic "timeouts" {

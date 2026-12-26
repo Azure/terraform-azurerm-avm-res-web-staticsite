@@ -135,8 +135,8 @@ run "app_settings_and_basic_auth" {
   }
 
   assert {
-    condition     = !strcontains(nonsensitive(jsonencode(azapi_update_resource.basic_auth[0].body)), "Example-password-1") && nonsensitive(azapi_update_resource.basic_auth[0].sensitive_body_version["properties.password"]) == sha256("Example-password-1")
-    error_message = "The password must not be stored, and a new password must be noticed."
+    condition     = !strcontains(nonsensitive(jsonencode(azapi_update_resource.basic_auth[0].body)), "Example-password-1") && azapi_update_resource.basic_auth[0].sensitive_body_version == null
+    error_message = "The password must not be stored. It must be sent with every update, because Azure rejects an update without it, so `sensitive_body_version` must stay unset."
   }
 }
 
